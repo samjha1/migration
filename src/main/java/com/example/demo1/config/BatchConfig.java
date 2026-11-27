@@ -121,6 +121,10 @@ public class BatchConfig {
 
     /* ========================================================================
        CATEGORY MIGRATION (run FIRST - categories must exist before products)
+
+       Category data only (name, source UUID, category_type = 'ALL'). This job
+       backs /api/batch/migrate-all. The main /api/batch/categories endpoint
+       migrates categories AND images in batches.
        ======================================================================== */
 
     @Bean
@@ -132,11 +136,15 @@ public class BatchConfig {
                 .dataSource(sourceDataSource)
                 .fetchSize(100)
                 .sql("""
-                        SELECT id AS sourceCategoryId,
-                               title AS categoryName,
-                               vType AS categoryType,
-                               photo AS categoryImageUrl
-                        FROM vendor_categories
+                        SELECT t.id AS sourceCategoryId,
+                               t.title AS categoryName
+                        FROM (
+                            SELECT id, title,
+                                   ROW_NUMBER() OVER (PARTITION BY BINARY title ORDER BY id) AS rn
+                            FROM vendor_categories
+                            WHERE title IS NOT NULL AND TRIM(title) <> ''
+                        ) t
+                        WHERE t.rn = 1
                         """)
                 .rowMapper(new BeanPropertyRowMapper<>(Category.class))
                 .build();
@@ -152,12 +160,12 @@ public class BatchConfig {
                         INSERT INTO jippy_fm.categories
                         (category_name, category_type, category_image_url, source_category_id,
                          created_at, created_by, updated_at, updated_by)
-                        VALUES (:categoryName, COALESCE(:categoryType, 'restaurant'), COALESCE(:categoryImageUrl, ''), :sourceCategoryId,
+                        VALUES (:categoryName, 'ALL', '', :sourceCategoryId,
                                 CURRENT_TIMESTAMP, :createdBy, CURRENT_TIMESTAMP, :updatedBy)
                         ON CONFLICT (category_name) DO UPDATE SET
-                            category_type = COALESCE(EXCLUDED.category_type, jippy_fm.categories.category_type),
-                            category_image_url = COALESCE(EXCLUDED.category_image_url, jippy_fm.categories.category_image_url),
-                            source_category_id = EXCLUDED.source_category_id,
+                            category_type = 'ALL',
+                            source_category_id = COALESCE(jippy_fm.categories.source_category_id,
+                                                          EXCLUDED.source_category_id),
                             updated_at = CURRENT_TIMESTAMP,
                             updated_by = EXCLUDED.updated_by
                         """)

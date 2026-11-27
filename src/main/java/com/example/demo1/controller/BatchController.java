@@ -1,6 +1,8 @@
 package com.example.demo1.controller;
 
+import com.example.demo1.service.CategoryImageMigrationService;
 import com.example.demo1.service.CategoryMappingService;
+import com.example.demo1.service.CategoryMigrationService;
 
 // Moved in Spring Batch 6:
 import org.springframework.batch.core.job.Job;
@@ -20,7 +22,9 @@ import java.util.Map;
  * REST API to trigger Spring Batch migration jobs.
  *
  * Endpoints:
- *   POST /api/batch/categories   -> migrate vendor_categories (MySQL) to jippy_fm.categories (PostgreSQL)
+ *   POST /api/batch/categories   -> batch-wise migration of categories + their images
+ *                                   (category_type is always 'ALL')
+ *   POST /api/batch/category-images -> separate batch API: upload category images to S3
  *   POST /api/batch/products     -> migrate master_products (MySQL) to jippy_fm.master_products (PostgreSQL)
  *   POST /api/batch/migrate-all  -> runs categories, then builds UUID->integer mapping, then products
  *   GET  /api/batch/status/{jobId} -> check status of a specific job execution
@@ -36,33 +40,52 @@ public class BatchController {
     private final Job migrateCategoriesJob;
     private final Job migrateProductsJob;
     private final CategoryMappingService categoryMappingService;
+    private final CategoryImageMigrationService categoryImageMigrationService;
+    private final CategoryMigrationService categoryMigrationService;
 
     public BatchController(JobLauncher jobLauncher,
                            @Qualifier("migrateCategoriesJob") Job migrateCategoriesJob,
                            @Qualifier("migrateProductsJob") Job migrateProductsJob,
-                           CategoryMappingService categoryMappingService) {
+                           CategoryMappingService categoryMappingService,
+                           CategoryImageMigrationService categoryImageMigrationService,
+                           CategoryMigrationService categoryMigrationService) {
         this.jobLauncher = jobLauncher;
         this.migrateCategoriesJob = migrateCategoriesJob;
         this.migrateProductsJob = migrateProductsJob;
         this.categoryMappingService = categoryMappingService;
+        this.categoryImageMigrationService = categoryImageMigrationService;
+        this.categoryMigrationService = categoryMigrationService;
     }
 
     /**
-     * Step 1: Migrate categories from MySQL vendor_categories to PostgreSQL jippy_fm.categories.
-     * PostgreSQL auto-generates the new integer category_id for each row and stores
-     * the original source UUID in source_category_id for later mapping.
+     * Batch-wise migration of categories AND their images.
+     *
+     * Each call processes up to batchSize source categories:
+     *   - upserts category_name / source_category_id
+     *   - forces category_type = 'ALL'
+     *   - downloads vendor_categories.photo, uploads it to S3 and updates
+     *     jippy_fm.categories.category_image_url
+     *
+     * Call repeatedly with the returned lastId until hasMore is false.
+     * Example: POST /api/batch/categories?lastId=0&batchSize=5
      */
     @PostMapping("/categories")
-    public ResponseEntity<Map<String, Object>> migrateCategories() throws Exception {
-        JobParameters params = new JobParametersBuilder()
-                .addLong("timestamp", System.currentTimeMillis())
-                .toJobParameters();
-        JobExecution execution = jobLauncher.run(migrateCategoriesJob, params);
+    public ResponseEntity<Map<String, Object>> migrateCategories(
+            @RequestParam(defaultValue = "0") int lastId,
+            @RequestParam(defaultValue = "5") int batchSize) {
 
-        // After categories complete, load the UUID -> integer mapping so products can use it.
-        categoryMappingService.loadCategoryMapping();
+        Map<String, Object> result = categoryMigrationService.migrateBatch(lastId, batchSize);
 
-        return ResponseEntity.ok(buildResponse("Categories migration completed and mapping loaded", execution));
+        if (Boolean.TRUE.equals(result.get("hasMore"))) {
+            result.put("message",
+                    "Category + image batch migrated. Call again with lastId=" + result.get("lastId"));
+        } else {
+            // All categories are migrated; refresh UUID -> integer mapping for products.
+            categoryMappingService.loadCategoryMapping();
+            result.put("message", "Categories + images migration completed and mapping loaded");
+        }
+
+        return ResponseEntity.ok(result);
     }
 
     /**
@@ -112,6 +135,25 @@ public class BatchController {
         resp.put("productsJobId", prodExec.getId());
         resp.put("productsStatus", prodExec.getStatus().toString());
         return ResponseEntity.ok(resp);
+    }
+
+    /**
+     * Optional image-only batch API (useful for retrying images).
+     *
+     * /api/batch/categories already migrates categories and images together.
+     * This endpoint reads the source image URL directly from MySQL
+     * vendor_categories.photo (resolved via source_category_id, falling back to
+     * category_name), uploads it to S3 and updates
+     * jippy_fm.categories.category_image_url.
+     *
+     * Call repeatedly with the returned lastId until hasMore is false.
+     * Example: POST /api/batch/category-images?lastId=0&batchSize=5
+     */
+    @PostMapping("/category-images")
+    public ResponseEntity<Map<String, Object>> migrateCategoryImages(
+            @RequestParam(defaultValue = "0") int lastId,
+            @RequestParam(defaultValue = "5") int batchSize) {
+        return ResponseEntity.ok(categoryImageMigrationService.migrateBatch(lastId, batchSize));
     }
 
     /**
