@@ -66,8 +66,6 @@ public class BatchConfig {
                                categoryTitle AS categoryName,
                                veg AS isVeg,
                                cuisine_type AS cuisineType,
-                               has_options AS hasOptions,
-                               options,
                                created_at AS createdAt,
                                updated_at AS updatedAt
                         FROM master_products
@@ -85,10 +83,25 @@ public class BatchConfig {
                 .sql("""
                         INSERT INTO jippy_fm.master_products
                         (master_product_id, master_product_name, description, photo, category_id, category_name,
-                         is_veg, cuisine_type, has_options, options, created_at, created_by, updated_at, updated_by)
+                         is_veg, cuisine_type, has_options, options, created_at, created_by, updated_at, updated_by,
+                         product_type)
                         VALUES (:masterProductId, :masterProductName, :description, :photo, :categoryId, :categoryName,
-                                :isVeg, :cuisineType, :hasOptions, CAST(:options AS jsonb), :createdAt, :createdBy,
-                                :updatedAt, :updatedBy)
+                                :isVeg, :cuisineType, 0, NULL,
+                                :createdAt, 0, :updatedAt, 0,
+                                'p')
+                        ON CONFLICT (master_product_id) DO UPDATE SET
+                            master_product_name = EXCLUDED.master_product_name,
+                            description = EXCLUDED.description,
+                            photo = COALESCE(NULLIF(jippy_fm.master_products.photo, ''), EXCLUDED.photo),
+                            category_id = EXCLUDED.category_id,
+                            category_name = EXCLUDED.category_name,
+                            is_veg = EXCLUDED.is_veg,
+                            cuisine_type = EXCLUDED.cuisine_type,
+                            has_options = 0,
+                            options = NULL,
+                            updated_at = EXCLUDED.updated_at,
+                            updated_by = EXCLUDED.updated_by,
+                            product_type = 'p'
                         """)
                 .itemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider())
                 .build();

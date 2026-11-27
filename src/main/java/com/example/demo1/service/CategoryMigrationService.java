@@ -30,15 +30,15 @@ public class CategoryMigrationService {
 
     private final JdbcTemplate sourceJdbcTemplate;
     private final JdbcTemplate targetJdbcTemplate;
-    private final CategoryImageMigrationService imageMigrationService;
+    private final ImageUploadService imageUploadService;
 
     public CategoryMigrationService(
             @Qualifier("sourceDataSource") DataSource sourceDataSource,
             @Qualifier("fmCloneDataSource") DataSource fmCloneDataSource,
-            CategoryImageMigrationService imageMigrationService) {
+            ImageUploadService imageUploadService) {
         this.sourceJdbcTemplate = new JdbcTemplate(sourceDataSource);
         this.targetJdbcTemplate = new JdbcTemplate(fmCloneDataSource);
-        this.imageMigrationService = imageMigrationService;
+        this.imageUploadService = imageUploadService;
     }
 
     /**
@@ -105,15 +105,15 @@ public class CategoryMigrationService {
                 String currentImageUrl = (String) target.get("category_image_url");
 
                 if (sourcePhoto == null || sourcePhoto.isBlank()
-                        || imageMigrationService.isAlreadyUploaded(currentImageUrl)) {
+                        || imageUploadService.isAlreadyUploaded(currentImageUrl)) {
                     imagesSkipped++;
                     continue;
                 }
 
                 try {
-                    String uploadedUrl = imageMigrationService.isAlreadyUploaded(sourcePhoto)
+                    String uploadedUrl = imageUploadService.isAlreadyUploaded(sourcePhoto)
                             ? sourcePhoto
-                            : imageMigrationService.uploadImage(sourcePhoto, categoryId);
+                            : imageUploadService.upload(sourcePhoto, "categories/" + categoryId + "/images");
 
                     targetJdbcTemplate.update("""
                             UPDATE jippy_fm.categories

@@ -1,25 +1,15 @@
 package com.example.demo1.service;
 
-import java.io.InputStream;
-import java.net.URI;
-import java.net.URLConnection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 
 import javax.sql.DataSource;
 
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-
-import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 /**
  * Migrates category images to S3 in cursor-based batches.
@@ -44,21 +34,15 @@ public class CategoryImageMigrationService {
 
     private final JdbcTemplate jdbcTemplate;
     private final JdbcTemplate sourceJdbcTemplate;
-    private final S3Client s3Client;
-    private final String s3Bucket;
-    private final String s3Region;
+    private final ImageUploadService imageUploadService;
 
     public CategoryImageMigrationService(
             @Qualifier("fmCloneDataSource") DataSource dataSource,
             @Qualifier("sourceDataSource") DataSource sourceDataSource,
-            S3Client s3Client,
-            @Value("${aws.s3.bucket-name}") String s3Bucket,
-            @Value("${aws.s3.region}") String s3Region) {
+            ImageUploadService imageUploadService) {
         this.jdbcTemplate = new JdbcTemplate(dataSource);
         this.sourceJdbcTemplate = new JdbcTemplate(sourceDataSource);
-        this.s3Client = s3Client;
-        this.s3Bucket = s3Bucket;
-        this.s3Region = s3Region;
+        this.imageUploadService = imageUploadService;
     }
 
     /**
@@ -69,8 +53,7 @@ public class CategoryImageMigrationService {
      */
     public Map<String, Object> migrateBatch(int lastId, int batchSize) {
         int size = batchSize <= 0 ? DEFAULT_BATCH_SIZE : Math.min(batchSize, MAX_BATCH_SIZE);
-        String s3BaseUrl = s3BaseUrl();
-        String s3UrlPattern = s3BaseUrl + "%";
+        String s3UrlPattern = imageUploadService.s3BaseUrl() + "%";
 
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
                 SELECT category_id, source_category_id, category_name, category_image_url
@@ -103,9 +86,9 @@ public class CategoryImageMigrationService {
             }
 
             try {
-                String uploadedUrl = sourceUrl.startsWith(s3BaseUrl)
+                String uploadedUrl = imageUploadService.isAlreadyUploaded(sourceUrl)
                         ? sourceUrl
-                        : uploadImageToS3(sourceUrl, categoryId);
+                        : imageUploadService.upload(sourceUrl, "categories/" + categoryId + "/images");
 
                 jdbcTemplate.update("""
                         UPDATE jippy_fm.categories
@@ -146,20 +129,6 @@ public class CategoryImageMigrationService {
         return result;
     }
 
-    /** True when the URL already points at this bucket. */
-    public boolean isAlreadyUploaded(String url) {
-        return url != null && url.startsWith(s3BaseUrl());
-    }
-
-    /** Uploads one source image and returns its public S3 URL. */
-    public String uploadImage(String sourceUrl, int categoryId) {
-        return uploadImageToS3(sourceUrl, categoryId);
-    }
-
-    private String s3BaseUrl() {
-        return "https://" + s3Bucket + ".s3." + s3Region + ".amazonaws.com/";
-    }
-
     /**
      * Resolves the source image URL from MySQL vendor_categories.
      * Prefers the UUID stored in source_category_id; duplicate titles that were
@@ -195,67 +164,5 @@ public class CategoryImageMigrationService {
         }
 
         return null;
-    }
-
-    /**
-     * Downloads the source image and uploads it to S3, following the
-     * merchants/{id}/images/{uuid}.{ext} pattern used elsewhere in the project.
-     * Category images use categories/{id}/images/{uuid}.{ext}.
-     */
-    private String uploadImageToS3(String sourceUrl, int categoryId) {
-        if (sourceUrl == null || sourceUrl.isBlank()) {
-            return null;
-        }
-        try {
-            URI uri = URI.create(sourceUrl.trim());
-            String extension = extractExtension(uri.getPath());
-            String key = "categories/" + categoryId + "/images/" + UUID.randomUUID() + extension;
-
-            // Some hosts (e.g. Pexels) reject Java's default User-Agent with HTTP 403.
-            URLConnection connection = uri.toURL().openConnection();
-            connection.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                            + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            connection.setConnectTimeout(15_000);
-            connection.setReadTimeout(30_000);
-
-            try (InputStream in = connection.getInputStream()) {
-                byte[] bytes = in.readAllBytes();
-                String contentType = URLConnection.guessContentTypeFromName("file" + extension);
-                if (contentType == null) {
-                    contentType = "image/jpeg";
-                }
-
-                PutObjectRequest putRequest = PutObjectRequest.builder()
-                        .bucket(s3Bucket)
-                        .key(key)
-                        .contentType(contentType)
-                        .build();
-
-                s3Client.putObject(putRequest, RequestBody.fromBytes(bytes));
-            }
-
-            return "https://" + s3Bucket + ".s3." + s3Region + ".amazonaws.com/" + key;
-        } catch (Exception ex) {
-            throw new IllegalStateException(
-                    "Failed uploading image for categoryId=" + categoryId + " from " + sourceUrl, ex);
-        }
-    }
-
-    private String extractExtension(String path) {
-        if (path == null) {
-            return ".jpg";
-        }
-        int dot = path.lastIndexOf('.');
-        int slash = path.lastIndexOf('/');
-        if (dot > slash && dot < path.length() - 1) {
-            String ext = path.substring(dot + 1)
-                    .toLowerCase(Locale.ROOT)
-                    .replaceAll("[^a-z0-9]", "");
-            if (!ext.isEmpty() && ext.length() <= 5) {
-                return "." + ext;
-            }
-        }
-        return ".jpg";
     }
 }

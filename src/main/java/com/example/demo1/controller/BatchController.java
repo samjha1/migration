@@ -3,6 +3,7 @@ package com.example.demo1.controller;
 import com.example.demo1.service.CategoryImageMigrationService;
 import com.example.demo1.service.CategoryMappingService;
 import com.example.demo1.service.CategoryMigrationService;
+import com.example.demo1.service.ProductMigrationService;
 
 // Moved in Spring Batch 6:
 import org.springframework.batch.core.job.Job;
@@ -25,7 +26,7 @@ import java.util.Map;
  *   POST /api/batch/categories   -> batch-wise migration of categories + their images
  *                                   (category_type is always 'ALL')
  *   POST /api/batch/category-images -> separate batch API: upload category images to S3
- *   POST /api/batch/products     -> migrate master_products (MySQL) to jippy_fm.master_products (PostgreSQL)
+ *   POST /api/batch/products     -> batch-wise migration of products + their photos
  *   POST /api/batch/migrate-all  -> runs categories, then builds UUID->integer mapping, then products
  *   GET  /api/batch/status/{jobId} -> check status of a specific job execution
  *
@@ -42,19 +43,22 @@ public class BatchController {
     private final CategoryMappingService categoryMappingService;
     private final CategoryImageMigrationService categoryImageMigrationService;
     private final CategoryMigrationService categoryMigrationService;
+    private final ProductMigrationService productMigrationService;
 
     public BatchController(JobLauncher jobLauncher,
                            @Qualifier("migrateCategoriesJob") Job migrateCategoriesJob,
                            @Qualifier("migrateProductsJob") Job migrateProductsJob,
                            CategoryMappingService categoryMappingService,
                            CategoryImageMigrationService categoryImageMigrationService,
-                           CategoryMigrationService categoryMigrationService) {
+                           CategoryMigrationService categoryMigrationService,
+                           ProductMigrationService productMigrationService) {
         this.jobLauncher = jobLauncher;
         this.migrateCategoriesJob = migrateCategoriesJob;
         this.migrateProductsJob = migrateProductsJob;
         this.categoryMappingService = categoryMappingService;
         this.categoryImageMigrationService = categoryImageMigrationService;
         this.categoryMigrationService = categoryMigrationService;
+        this.productMigrationService = productMigrationService;
     }
 
     /**
@@ -89,22 +93,32 @@ public class BatchController {
     }
 
     /**
-     * Step 2: Migrate products from MySQL master_products to PostgreSQL jippy_fm.master_products.
-     * Each product's source category UUID is replaced with the new integer category_id
-     * via ProductCategoryProcessor before writing.
+     * Batch-wise migration of products AND their photos.
      *
-     * Run this ONLY after categories migration completes.
+     * Each call processes up to batchSize source products:
+     *   - resolves the category UUID to the target integer category_id
+     *   - upserts the product with the correct column types
+     *     (has_options is an integer in PostgreSQL)
+     *   - downloads master_products.photo, uploads it to S3 and updates photo
+     *
+     * Call repeatedly with the returned lastId until hasMore is false.
+     * Example: POST /api/batch/products?lastId=0&batchSize=5
      */
     @PostMapping("/products")
-    public ResponseEntity<Map<String, Object>> migrateProducts() throws Exception {
-        // Ensure mapping is loaded before processing products
-        categoryMappingService.loadCategoryMapping();
+    public ResponseEntity<Map<String, Object>> migrateProducts(
+            @RequestParam(defaultValue = "0") long lastId,
+            @RequestParam(defaultValue = "5") int batchSize) {
 
-        JobParameters params = new JobParametersBuilder()
-                .addLong("timestamp", System.currentTimeMillis())
-                .toJobParameters();
-        JobExecution execution = jobLauncher.run(migrateProductsJob, params);
-        return ResponseEntity.ok(buildResponse("Products migration started", execution));
+        Map<String, Object> result = productMigrationService.migrateBatch(lastId, batchSize);
+
+        if (Boolean.TRUE.equals(result.get("hasMore"))) {
+            result.put("message",
+                    "Product batch migrated. Call again with lastId=" + result.get("lastId"));
+        } else {
+            result.put("message", "Products migration completed");
+        }
+
+        return ResponseEntity.ok(result);
     }
 
     /**
