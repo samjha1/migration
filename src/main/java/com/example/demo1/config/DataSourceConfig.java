@@ -110,4 +110,24 @@ public class DataSourceConfig {
                 .driverClassName(getRequired("spring.datasource.fm-clone.driver-class-name"))
                 .build();
     }
+
+    /**
+     * CO clone database (schema jippy_customer_and_order): customers, delivery
+     * addresses and orders. Kept separate from fmCloneDataSource because the
+     * customer migration writes to both databases.
+     */
+    @Bean(name = "coCloneDataSource")
+    public DataSource coCloneDataSource() {
+        String url = getRequired("spring.datasource.co-clone.url");
+
+        System.out.println("CO CLONE JDBC URL: " + url);
+
+        return DataSourceBuilder.create()
+                .type(com.zaxxer.hikari.HikariDataSource.class)
+                .url(url)
+                .username(getRequired("spring.datasource.co-clone.username"))
+                .password(getRequired("spring.datasource.co-clone.password"))
+                .driverClassName(getRequired("spring.datasource.co-clone.driver-class-name"))
+                .build();
+    }
 }

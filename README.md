@@ -88,3 +88,31 @@ Example response:
 ```bash
 curl -X POST http://localhost:8080/api/batch/migrate-all
 ```
+
+## 5. Customer migration (MySQL users -> PostgreSQL)
+
+Migrates only `users.role = 'customer'` into:
+
+- `jippy_customer_and_order.customer` (preserves `users.firebase_id` in `source_customer_id`)
+- `jippy_customer_and_order.customer_delivery_addresses` (parses `shippingAddress` JSON, PostGIS POINT)
+- `jippy_fm.users` (`user_id = customer.customer_id`, `user_type = 'CUSTOMER'`)
+
+Tracking is stored in `jippy_customer_and_order.customer_migration_tracking`.
+Passwords are copied as-is (BCrypt `$2y$` hashes are never re-hashed).
+Re-running is idempotent (matches on `source_customer_id`).
+
+```bash
+# Migrate one batch; call again with the returned lastId until hasMore=false
+curl -X POST http://localhost:8080/api/migration/customers ^
+  -H "Content-Type: application/json" ^
+  -d "{\"batchSize\":100,\"dryRun\":false,\"retryFailed\":false,\"lastId\":0}"
+
+# Migrate a single customer by MySQL users.id
+curl -X POST http://localhost:8080/api/migration/customers/44125
+
+# Status / failed records / retry
+curl http://localhost:8080/api/migration/customers/status
+curl http://localhost:8080/api/migration/customers/failed
+curl -X POST http://localhost:8080/api/migration/customers/retry ^
+  -H "Content-Type: application/json" -d "{\"batchSize\":100}"
+```
