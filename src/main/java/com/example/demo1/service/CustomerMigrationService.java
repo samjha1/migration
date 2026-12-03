@@ -2,6 +2,9 @@ package com.example.demo1.service;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -264,11 +267,15 @@ public class CustomerMigrationService {
                 throw new MigrationFailure(FAILED, "Missing phoneNumber");
             }
 
-            Timestamp createdAt = toTimestamp(row.get("created_at"));
+            // users.createdAt / users._updated_at are varchar columns holding
+            // ISO-8601 UTC values (for example 2025-10-30T07:22:04.592Z).
+            // Preserve the source value; only fall back to "now" when the
+            // source is actually NULL.
+            Timestamp sourceCreatedAt = toTimestamp(row.get("created_at"));
+            Timestamp createdAt = sourceCreatedAt != null
+                    ? sourceCreatedAt
+                    : Timestamp.valueOf(LocalDateTime.now());
             Timestamp updatedAt = toTimestamp(row.get("updated_at"));
-            if (createdAt == null) {
-                createdAt = Timestamp.valueOf(LocalDateTime.now());
-            }
             if (updatedAt == null) {
                 updatedAt = createdAt;
             }
@@ -317,7 +324,7 @@ public class CustomerMigrationService {
                         }
                     }
                     updateCustomer(cid, firstName, lastName, safeEmail, phone, statusId,
-                            referralCode, profilePic, updated);
+                            referralCode, profilePic, sourceCreatedAt, updated);
                 }
 
                 syncAddresses(cid, addresses);
@@ -476,7 +483,7 @@ public class CustomerMigrationService {
     private void updateCustomer(int customerId, String firstName, String lastName,
                                 String email, String phone, Integer statusId,
                                 String referralCode, String profilePic,
-                                Timestamp updatedAt) {
+                                Timestamp sourceCreatedAt, Timestamp updatedAt) {
         targetJdbcTemplate.update("""
                 UPDATE jippy_customer_and_order.customer
                 SET first_name = ?,
@@ -486,11 +493,12 @@ public class CustomerMigrationService {
                     customer_status_id = ?,
                     referral_code = ?,
                     profile_pic_url = ?,
+                    created_at = COALESCE(?, created_at),
                     updated_at = ?,
                     updated_by = 0
                 WHERE customer_id = ?
                 """, firstName, lastName, email, phone, statusId, referralCode,
-                profilePic, updatedAt, customerId);
+                profilePic, sourceCreatedAt, updatedAt, customerId);
     }
 
     /**
@@ -1095,6 +1103,13 @@ public class CustomerMigrationService {
         return s == null || s.trim().isEmpty() ? null : s.trim();
     }
 
+    /**
+     * Parses source timestamp values. users.createdAt and users._updated_at are
+     * varchar columns that store ISO-8601 UTC text such as
+     * 2025-10-30T07:22:04.592Z, so plain JDBC returns them as Strings. The
+     * UTC wall-clock part is kept as-is for the timestamp-without-time-zone
+     * destination column.
+     */
     private Timestamp toTimestamp(Object value) {
         if (value == null) {
             return null;
@@ -1108,7 +1123,39 @@ public class CustomerMigrationService {
         if (value instanceof LocalDateTime ldt) {
             return Timestamp.valueOf(ldt);
         }
-        return null;
+        if (value instanceof OffsetDateTime odt) {
+            return Timestamp.valueOf(odt.toLocalDateTime());
+        }
+
+        String text = value.toString().trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+
+        // 2025-10-30T07:22:04.592Z or 2025-10-30T07:22:04+05:30
+        try {
+            return Timestamp.valueOf(OffsetDateTime
+                    .parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                    .toLocalDateTime());
+        } catch (DateTimeParseException ignored) {
+            // Try the next supported format.
+        }
+
+        // 2025-10-30T07:22:04.592
+        try {
+            return Timestamp.valueOf(
+                    LocalDateTime.parse(text, DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+        } catch (DateTimeParseException ignored) {
+            // Try the next supported format.
+        }
+
+        // 2025-10-30 07:22:04.592
+        try {
+            return Timestamp.valueOf(text);
+        } catch (IllegalArgumentException ex) {
+            log.warn("Could not parse timestamp value '{}'; using fallback", text);
+            return null;
+        }
     }
 
     private int toInt(Object value) {
