@@ -18,13 +18,16 @@ import com.example.demo1.service.CustomerMigrationService;
  *
  * Endpoints:
  *   POST /api/migration/customers            -> migrate one batch (call again with lastId)
- *   POST /api/migration/customers/{id}       -> migrate one customer by MySQL users.id
- *   GET  /api/migration/customers/status     -> counts by status
- *   GET  /api/migration/customers/failed     -> failed / conflict records
- *   POST /api/migration/customers/retry      -> retry failed / conflict records
+ *   POST /api/migration/customers/{id}       -> migrate/re-run one customer by MySQL users.id
+ *   GET  /api/migration/customers/status     -> counts based on customer.source_customer_id
+ *   GET  /api/migration/customers/failed     -> source customers not migrated yet
+ *   POST /api/migration/customers/retry      -> re-run source customers not migrated yet
  *
  * Body for POST /api/migration/customers (all optional):
- *   { "batchSize": 100, "dryRun": false, "retryFailed": false, "lastId": 0 }
+ *   { "batchSize": 100, "dryRun": false, "lastId": 0 }
+ *
+ * "retryFailed" is still accepted for backwards compatibility but has no
+ * effect: re-runs always update existing records.
  */
 @RestController
 @RequestMapping("/api/migration/customers")
@@ -43,10 +46,9 @@ public class CustomerMigrationController {
         long lastId = longValue(body, "lastId", 0);
         int batchSize = intValue(body, "batchSize", 100);
         boolean dryRun = boolValue(body, "dryRun", false);
-        boolean retryFailed = boolValue(body, "retryFailed", false);
 
         return ResponseEntity.ok(
-                customerMigrationService.migrateBatch(lastId, batchSize, dryRun, retryFailed));
+                customerMigrationService.migrateBatch(lastId, batchSize, dryRun));
     }
 
     @PostMapping("/{mysqlUserId}")
